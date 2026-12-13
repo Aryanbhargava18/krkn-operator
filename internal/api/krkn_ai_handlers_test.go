@@ -1536,3 +1536,68 @@ func TestKrknAIDisabledRetainsExistingRunArtifacts(t *testing.T) {
 		t.Fatalf("disabled installation accepted new run: %d %s", create.Code, create.Body.String())
 	}
 }
+
+func TestKrknAIRunAndConfigRejectDeletingTargetRequest(t *testing.T) {
+	handler := newKrknAITestHandler(t, "http://unused")
+	configBody := `{"name":"deleting-target-config","configYaml":"generations: 1\nscenario:\n  pod-scenarios:\n    enable: true\n","targetRequestId":"target","targetClusters":{"provider":["cluster"]}}`
+	configResponse := httptest.NewRecorder()
+	handler.KrknAIRouter(configResponse, adminKrknAIRequest(http.MethodPost, KrknAIPath+"/configs", configBody))
+	if configResponse.Code != http.StatusCreated {
+		t.Fatalf("config creation failed: %d %s", configResponse.Code, configResponse.Body.String())
+	}
+	var created map[string]string
+	if err := json.Unmarshal(configResponse.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+
+	runBody := `{"name":"existing-run","configId":"` + created["configId"] + `","targetRequestId":"target","targetClusters":{"provider":["cluster"]}}`
+	runResponse := httptest.NewRecorder()
+	handler.KrknAIRouter(runResponse, adminKrknAIRequest(http.MethodPost, KrknAIPath+"/runs", runBody))
+	if runResponse.Code != http.StatusCreated {
+		t.Fatalf("run creation failed: %d %s", runResponse.Code, runResponse.Body.String())
+	}
+
+	// Mark target request as deleting (protected by a finalizer so DeletionTimestamp is set).
+	var target krknv1alpha1.KrknTargetRequest
+	if err := handler.client.Get(context.Background(), client.ObjectKey{Name: "target", Namespace: handler.namespace}, &target); err != nil {
+		t.Fatal(err)
+	}
+	target.Finalizers = append(target.Finalizers, "krkn.krkn-chaos.dev/ai-target-protection")
+	if err := handler.client.Update(context.Background(), &target); err != nil {
+		t.Fatal(err)
+	}
+	if err := handler.client.Delete(context.Background(), &target); err != nil {
+		t.Fatal(err)
+	}
+
+	rejectedConfig := httptest.NewRecorder()
+	handler.KrknAIRouter(rejectedConfig, adminKrknAIRequest(
+		http.MethodPost, KrknAIPath+"/configs",
+		`{"name":"new-cfg-on-deleting","configYaml":"generations: 1\nscenario:\n  pod-scenarios:\n    enable: true\n","targetRequestId":"target","targetClusters":{"provider":["cluster"]}}`,
+	))
+	if rejectedConfig.Code != http.StatusConflict {
+		t.Fatalf("config creation on deleting target = %d, want %d: %s", rejectedConfig.Code, http.StatusConflict, rejectedConfig.Body.String())
+	}
+
+	rejectedRun := httptest.NewRecorder()
+	handler.KrknAIRouter(rejectedRun, adminKrknAIRequest(
+		http.MethodPost, KrknAIPath+"/runs",
+		`{"name":"new-run-on-deleting","configId":"`+created["configId"]+`","targetRequestId":"target","targetClusters":{"provider":["cluster"]}}`,
+	))
+	if rejectedRun.Code != http.StatusConflict {
+		t.Fatalf("run creation on deleting target = %d, want %d: %s", rejectedRun.Code, http.StatusConflict, rejectedRun.Body.String())
+	}
+
+	// Existing runs on that deleting target must remain readable and cancellable.
+	getRun := httptest.NewRecorder()
+	handler.KrknAIRouter(getRun, adminKrknAIRequest(http.MethodGet, KrknAIPath+"/runs/existing-run", ""))
+	if getRun.Code != http.StatusOK {
+		t.Fatalf("get existing run on deleting target = %d, want %d: %s", getRun.Code, http.StatusOK, getRun.Body.String())
+	}
+
+	cancelRun := httptest.NewRecorder()
+	handler.KrknAIRouter(cancelRun, adminKrknAIRequest(http.MethodPost, KrknAIPath+"/runs/existing-run/cancel", ""))
+	if cancelRun.Code != http.StatusAccepted {
+		t.Fatalf("cancel existing run on deleting target = %d, want %d: %s", cancelRun.Code, http.StatusAccepted, cancelRun.Body.String())
+	}
+}

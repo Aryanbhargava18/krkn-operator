@@ -231,8 +231,15 @@ Its status endpoint reports configured enablement, not service/storage readiness
   Individual run details and artifacts remain accessible where RBAC allows
   direct reads. The AI service, token, and PVC remain installed.
   Old completed target requests and their kubeconfig Secrets are retained while
-  AI is disabled because the operator cannot check run references. To opt into
-  age-based cleanup without that reference check, set
+  AI is disabled because the operator cannot check run references. When AI is
+  enabled, active `KrknAIRun` objects (phases other than `Succeeded`, `Failed`,
+  or `Cancelled`) and active `KrknAIRun`-owned child `KrknScenarioRun` objects
+  hold the `krkn.krkn-chaos.dev/ai-target-protection` finalizer on their
+  referenced `KrknTargetRequest`, preventing manual or age-based deletion until
+  those consumers finish. While AI is disabled (`KRKNAI_ENABLED=false`), the
+  controller never lists or watches `KrknAIRun` resources and releases any
+  pre-existing `krkn.krkn-chaos.dev/ai-target-protection` finalizer on deletion.
+  To opt into age-based cleanup without that reference check, set
   `KRKNAI_CLEANUP_OLD_TARGET_REQUESTS_WHEN_DISABLED=true` in the Subscription
   only after confirming no retained run depends on those resources.
 - **Upgrade:** build a newer bundle and run

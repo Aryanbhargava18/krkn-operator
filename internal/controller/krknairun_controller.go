@@ -117,6 +117,11 @@ func (r *KrknAIRunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 	if aiRun.Status.Phase == aiRunPhaseCancelling || aiRun.Status.Phase == aiRunPhaseCancelled ||
 		(aiRun.Spec.CancelRequested && aiRun.Status.Phase != aiRunPhaseSucceeded && aiRun.Status.Phase != aiRunPhaseFailed) {
+		if isActiveKrknAIRunConsumer(&aiRun) {
+			if err := ensureTargetRequestProtectionFinalizer(ctx, r.Client, r.Namespace, aiRun.Spec.TargetRequestID); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
 		if !controllerutil.ContainsFinalizer(&aiRun, krknAIRunFinalizer) {
 			controllerutil.AddFinalizer(&aiRun, krknAIRunFinalizer)
 			if err := r.Update(ctx, &aiRun); err != nil {
@@ -129,6 +134,12 @@ func (r *KrknAIRunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 	if err := r.retainTargetIdentity(ctx, &aiRun); err != nil {
 		return ctrl.Result{}, err
+	}
+
+	if isActiveKrknAIRunConsumer(&aiRun) {
+		if err := ensureTargetRequestProtectionFinalizer(ctx, r.Client, r.Namespace, aiRun.Spec.TargetRequestID); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 
 	if !controllerutil.ContainsFinalizer(&aiRun, krknAIRunFinalizer) {
