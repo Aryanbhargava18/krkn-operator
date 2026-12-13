@@ -43,10 +43,9 @@ var BlockedFlags = []string{
 }
 
 // ValidateCommand validates that a command is safe to execute (read-only)
-// Returns an error if the command is not permitted
+// Returns an error if the command, subcommand, args, flags, or values are not permitted
 func ValidateCommand(cmd *ParsedCommand) error {
-	// Validate command is in allowed list (kubectl or oc)
-	if !IsCommandAllowed(cmd.Command) {
+	if cmd == nil || !IsCommandAllowed(cmd.Command) {
 		return ErrCommandNotFound
 	}
 
@@ -58,22 +57,93 @@ func ValidateCommand(cmd *ParsedCommand) error {
 		}
 	}
 
-	// Check for blocked streaming flags
-	for _, blockedFlag := range BlockedFlags {
-		// Check boolean flags
-		for _, flag := range cmd.BooleanFlags {
-			if flag == blockedFlag {
+	for _, arg := range cmd.Args {
+		if !isSafePositionalArg(arg) {
+			return ErrCommandNotPermitted
+		}
+	}
+
+	for _, flag := range cmd.BooleanFlags {
+		if isExplicitlyBlockedFlag(flag) {
+			return ErrCommandNotPermitted
+		}
+		if _, ok := AllowedBooleanFlags[flag]; !ok {
+			return ErrCommandNotPermitted
+		}
+	}
+
+	for flag, value := range cmd.Flags {
+		if isExplicitlyBlockedFlag(flag) {
+			return ErrCommandNotPermitted
+		}
+		_, isValueFlag := AllowedValueFlags[flag]
+		_, isBoolFlag := AllowedBooleanFlags[flag]
+		if !isValueFlag && !isBoolFlag {
+			return ErrCommandNotPermitted
+		}
+		// Boolean flags must never accept arbitrary values such as "--show-labels=--as=system:admin".
+		if isBoolFlag && !isValueFlag {
+			if value != "true" && value != "false" {
 				return ErrCommandNotPermitted
 			}
+			continue
 		}
-
-		// Check valued flags (in case user passes --watch=true)
-		if _, exists := cmd.Flags[blockedFlag]; exists {
+		if !isSafeFlagValue(flag, value) {
 			return ErrCommandNotPermitted
 		}
 	}
 
 	return nil
+}
+
+func isExplicitlyBlockedFlag(flag string) bool {
+	if _, blocked := SecurityBlockedFlags[flag]; blocked {
+		return true
+	}
+	for _, blockedFlag := range BlockedFlags {
+		if flag == blockedFlag {
+			return true
+		}
+	}
+	return false
+}
+
+func isSafePositionalArg(arg string) bool {
+	trimmed := strings.TrimSpace(arg)
+	if trimmed == "" || strings.HasPrefix(trimmed, "-") {
+		return false
+	}
+	return !strings.ContainsAny(arg, "\x00\r\n")
+}
+
+func isSafeFlagValue(flag, value string) bool {
+	if strings.ContainsAny(value, "\x00\r\n") {
+		return false
+	}
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return false
+	}
+	if strings.HasPrefix(trimmed, "-") {
+		// kubectl logs allows negative line counts such as --tail=-1.
+		if flag == "tail" && isNegativeInteger(trimmed) {
+			return true
+		}
+		return false
+	}
+	return true
+}
+
+func isNegativeInteger(s string) bool {
+	if len(s) < 2 || s[0] != '-' {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // IsStreamingFlag checks if a flag name indicates streaming behavior
